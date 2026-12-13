@@ -1,0 +1,12 @@
+# Python
+.venv/
+__pycache__/
+*.egg-info/
+*.pyc
+
+# Build output (built locally against your NX install; NXOpen DLLs are Siemens property)
+*.dll
+*.pdb
+*.old
+host/bin/
+host/obj/

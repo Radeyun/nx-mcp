@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "nxmcp"
+version = "1.0.0"
+description = "MCP server for live Siemens NX modelling (sidecar for the NxMcpHost add-in)"
+requires-python = ">=3.10"
+dependencies = ["mcp>=2.2,<3", "pydantic>=2.12,<3"]
+
+[project.scripts]
+nxmcp = "nxmcp.server:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["nxmcp*"]
