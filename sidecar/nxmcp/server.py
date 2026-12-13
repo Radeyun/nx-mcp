@@ -455,7 +455,7 @@ async def nx_execute(
 
 @mcp.tool(annotations=_rw("Reload ops"), structured_output=False)
 async def nx_reload() -> Any:
-    """Recompile the host's operation library (C:\\tools\\nx-mcp\\ops\\*.cs) after editing it,
+    """Recompile the host's operation library (ops\\*.cs in the repo) after editing it,
     without restarting NX. Compile errors come back with file(line)."""
     return await _call("reload", {}, 120)
 

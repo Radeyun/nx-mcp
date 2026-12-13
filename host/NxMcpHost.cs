@@ -355,17 +355,24 @@ namespace NxMcp
             }
             if (cfg == null) cfg = new Dictionary<string, object>();
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            stateDir = Setting(cfg, "NXMCP_STATE_DIR", "state_dir", Path.Combine(home, ".nxmcp"));
-            opsDir = Setting(cfg, "NXMCP_OPS_DIR", "ops_dir", Path.Combine(dllDir, "ops"));
-            defaultDir = Setting(cfg, "NXMCP_DEFAULT_DIR", "default_dir", Path.Combine(home, "Documents", "NX_MCP"));
+            // Repo layout: <repo>\nx_user\startup\NxMcpHost.dll and <repo>\ops, so the default
+            // works wherever the repo is cloned.
+            string repoOps = Path.GetFullPath(Path.Combine(dllDir, "..", "..", "ops"));
+            string defOps = Directory.Exists(repoOps) ? repoOps : Path.Combine(dllDir, "ops");
+            stateDir = Setting(cfg, "NXMCP_STATE_DIR", "state_dir", Path.Combine(home, ".nxmcp"), dllDir);
+            opsDir = Setting(cfg, "NXMCP_OPS_DIR", "ops_dir", defOps, dllDir);
+            defaultDir = Setting(cfg, "NXMCP_DEFAULT_DIR", "default_dir", Path.Combine(home, "Documents", "NX_MCP"), dllDir);
         }
 
-        private static string Setting(Dictionary<string, object> cfg, string env, string key, string def)
+        /// <summary>Environment variable, else nxmcp.json, else default. %VARS% are expanded and
+        /// relative paths are taken from the DLL's folder.</summary>
+        private static string Setting(Dictionary<string, object> cfg, string env, string key, string def, string baseDir)
         {
             string v = Environment.GetEnvironmentVariable(env);
             if (string.IsNullOrEmpty(v) && cfg.ContainsKey(key)) v = cfg[key] as string;
             if (string.IsNullOrEmpty(v)) v = def;
-            return Environment.ExpandEnvironmentVariables(v);
+            v = Environment.ExpandEnvironmentVariables(v);
+            return Path.GetFullPath(Path.IsPathRooted(v) ? v : Path.Combine(baseDir, v));
         }
 
         private static void WriteDescriptor(int port)
