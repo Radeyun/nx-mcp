@@ -1,62 +1,117 @@
-# nx-mcp — MCP server for live modelling in Siemens NX 2506
+# nx-mcp — let Claude model parts in Siemens NX
 
-```
-Claude ──MCP stdio──> sidecar (Python, nxmcp.server) ──TCP 127.0.0.1 + token──> NxMcpHost.dll (inside NX)
-                                                                                  └─ ops\*.cs compiled at runtime
-```
+**English** · [Русский](README.ru.md)
 
-## Layout
+Describe a part in plain words, and Claude builds it in **your running Siemens NX**, feature by feature,
+while you watch. You get an ordinary parametric NX model: a real feature tree with sketches and
+expressions that you can keep editing by hand.
 
-| Path | What |
+<table>
+<tr>
+<td><img src="docs/images/demo-flange.png" alt="Flange with bolt holes, keyway, fillet and chamfers built by Claude in NX" width="400"></td>
+<td><img src="docs/images/demo-enclosure.png" alt="Shelled enclosure with rounded corners, holes, windows and a boss built by Claude in NX" width="400"></td>
+</tr>
+<tr>
+<td align="center">Flange: revolve, 6 bolt holes in a pattern, keyway, fillet, chamfers</td>
+<td align="center">Enclosure: shell, rounded corners, hole pattern, mirrored windows, boss</td>
+</tr>
+</table>
+
+## What you can ask for
+
+> *"Make a flange: Ø100 mm, 12 mm thick, a hub Ø50 × 40 mm with a Ø30 bore, six Ø10 bolt holes on a
+> Ø75 circle, an 8 mm keyway, a 4 mm fillet at the hub and 1.5 mm chamfers. Show me a screenshot and tell me the steel mass."*
+
+> *"Open bracket.prt, make the wall 3 mm instead of 2 and export it to STEP."*
+
+> *"Make the number of bolt holes a parameter and set it to 8."*
+
+Claude plans the part, calls the NX tools, checks volume and size after every step, takes screenshots and
+fixes its own mistakes with undo.
+
+## What it can do
+
+| | |
 |---|---|
-| `host\NxMcpHost.cs`, `host\build.ps1` | NX add-in: loopback server, UI-thread marshalling, undo marks, op compiler, `exec` |
-| `ops\*.cs` | All operations (`[Op]` static methods). Hot-reloaded with `nx_reload` |
-| `nx_user\startup\` | `NxMcpHost.dll` + `nxmcp.json` (ops_dir, state_dir, default_dir) |
-| `sidecar\nxmcp\server.py` | 29 MCP tools |
-| `sidecar\nxmcp\client.py` | TCP client; CLI: `python -m nxmcp.client <op> '<json>'` |
-| `sidecar\nxmcp\apidocs.py` | Offline search in NX's `NXOpen*.xml` docs |
+| **Parts** | create, open, save, close; export to STEP, Parasolid (.x_t) and STL |
+| **Sketches** | lines, polylines, rectangles, circles, arcs, polygons, slots, on any plane or on a face of the part |
+| **Features** | extrude (with draft), revolve, block / cylinder / sphere, **booleans** (unite, subtract, intersect), fillets, chamfers, shell, circular and linear patterns, mirror |
+| **Parameters** | NX expressions: change `L = 80` and the model updates |
+| **Checking** | volume, area, mass, centre of gravity, bounding box, list of edges and faces, screenshots from any side |
+| **Display** | colours, transparency, hide and show |
+| **Editing** | undo, delete, suppress and rename features |
+| **Anything else** | Claude can run its own NX Open C# code inside NX and look up the NX API docs installed with NX |
 
-State: `%USERPROFILE%\.nxmcp` — `bridge.json` (port + token, rewritten at each start), `host.log`,
-`build\` (compiled ops), `screenshots\`.
+## What you need
 
-## Requirements
+* Windows with **Siemens NX 2506** (other recent versions will probably work too)
+* **[Claude Code](https://claude.com/claude-code)** (terminal, desktop app or IDE). Other MCP clients such as Claude Desktop work as well
+* **[Python 3.10 or newer](https://www.python.org/downloads/)**. When installing it, tick *"Add python.exe to PATH"*
 
-* Siemens NX 2506 (NX Open .NET; other versions likely work after adjusting `build.ps1`), Windows.
-* .NET Framework 4.x `csc.exe` (ships with Windows) — no Visual Studio needed.
-* Python 3.10+.
+No Visual Studio or other developer tools needed.
 
-## Install
+## Installation
 
-Paths below assume the repo is cloned to `C:\tools\nx-mcp`; otherwise change `ops_dir` in
-`nx_user\startup\nxmcp.json` and the paths in the commands.
+1. **Download** this repository: the green **Code** button → **Download ZIP**, then unzip it somewhere
+   permanent, e.g. `Documents\nx-mcp`. Or, with git:
+   ```
+   git clone https://github.com/Radeyun/nx-mcp.git
+   ```
+2. **Double-click `install.cmd`.** It finds NX and Python, sets everything up and tells you what it did.
+   It installs nothing outside this folder, except two settings: the `UGII_USER_DIR` user
+   variable, which makes NX load the add-in at startup, and the `nx` server entry in Claude Code.
+3. **Restart NX.** The status bar at the bottom shows **"NX MCP ready"**.
+4. **Start a new Claude session** and say *"check NX status"*. Claude should answer with your NX version.
 
-1. `python -m venv .venv; .venv\Scripts\pip install -e .\sidecar`
-2. `host\build.ps1` (NX closed or the old DLL renamed: NX locks it).
-3. User env `UGII_USER_DIR=C:\tools\nx-mcp\nx_user` → loads at NX start. Or Ctrl+U on the DLL.
-4. `claude mcp add nx -s user -e NXMCP_STATE_DIR=%USERPROFILE%\.nxmcp -- C:\tools\nx-mcp\.venv\Scripts\python.exe -m nxmcp.server`
+Your parts are saved to `Documents\NX_MCP` unless you give Claude another folder.
 
-## Adding an operation
+To update later: download the new version (or `git pull`), run `install.cmd` again and restart NX.
 
-```csharp
-public static partial class Ops {
-    [Op(Doc = "What it does")]                       // Undo = true by default
-    public static object my_op(Ctx c, Dictionary<string, object> p) {
-        Part part = H.Work();
-        double r = P.ReqNum(p, "radius");
-        ...
-        return H.Result(c, feature, P.Str(p, "name"));
-    }
-}
+## Tips
+
+* **Ask for parameters.** "Make the length a parameter L" gives you NX expressions you can change later.
+* **Ask for screenshots.** Claude sees them too and uses them to check its work.
+* **It's your NX.** You can rotate the view, inspect, or fix something by hand at any time. Tell Claude what you changed.
+* Claude asks before overwriting or closing your files.
+* NX forgets the undo history when a part is saved. After a save, Claude fixes mistakes by editing or deleting features instead.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| Claude says **NX is not connected** | Start NX and look for "NX MCP ready" in the status bar. If it isn't there: in NX, File → Execute → NX Open (Ctrl+U) → `nx_user\startup\NxMcpHost.dll` |
+| `install.cmd` says **Python was not found** | Install Python from python.org with "Add python.exe to PATH" ticked, then run it again |
+| `install.cmd` says **NX was not found** | NX is installed elsewhere: `install.cmd -NxRoot "D:\Siemens\NX2506"` |
+| Claude doesn't have the `nx_…` tools | Start a *new* Claude session after installing |
+| You moved the folder | Run `install.cmd` again and restart NX |
+| `UGII_USER_DIR` is already used by another NX add-on | The installer leaves it alone. Load the DLL with Ctrl+U each time instead |
+| Something else | Read the log at `%USERPROFILE%\.nxmcp\host.log` |
+
+## Uninstall
+
+Run `powershell -ExecutionPolicy Bypass -File uninstall.ps1`, restart NX, and delete the folder.
+
+## How it works and is it safe
+
+```
+Claude ──MCP──> Python server (.venv) ──local connection──> add-in inside NX ──NX Open──> your model
 ```
 
-Then `nx_reload` and either call it through `nx_execute` / the CLI, or add a tool in `server.py`
-(restart the Claude session to see new tools). C# 5 only (CodeDom compiler).
+The add-in listens only on `127.0.0.1` (your own computer) and accepts commands only with a random
+password that changes every time NX starts. Nothing is downloaded or sent anywhere by the add-in.
+Claude sees what the tools return, such as part names, dimensions and screenshots, like anything
+else you share with Claude.
 
-## NX 2506 quirks found while testing
+Every step is a separate NX undo step, and a failed step is rolled back automatically.
 
-* `ShellBuilder.Body` must be set even when faces are removed ("Invalid shell data").
-* `Axes.CreateAxis(Point3d, Vector3d)` crashes `RevolveBuilder.CommitFeature`; build the axis from a
-  `Point` and a `Direction` (`H.Axis`).
-* Pattern-feature mirror refuses plain extrudes; `MirrorFeatureBuilder` works.
-* NX drops undo marks on save: `undo` after a save returns `NOTHING_TO_UNDO`.
-* `NXOpen.Frame` exists, so the ops frame class is `PlaneFrame`.
+## For developers
+
+See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): architecture, adding a new operation without restarting NX
+(the operations are C# files compiled inside NX), the command-line client, and the NX 2506 API quirks we found.
+
+## Credits
+
+Inspired by [DreamEnding/NX_MCP](https://github.com/DreamEnding/NX_MCP). It got the idea of a sidecar plus an
+in-process bridge right; this project rewrites it to cover booleans, revolve, fillets, patterns, measuring and screenshots.
+
+Not affiliated with or endorsed by Siemens. Siemens and NX are trademarks of Siemens.
