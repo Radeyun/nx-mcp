@@ -17,6 +17,46 @@ expressions that you can keep editing by hand.
 </tr>
 </table>
 
+## Showcase: a bicycle pedal from one sentence
+
+The whole request was: *"Make a model of a bicycle pedal. A detailed one."* No sketch, no dimensions.
+Claude chose the design (an alloy flat pedal), worked out the sizes and built it in NX while we watched.
+
+<img src="docs/images/showcase-pedal.png" alt="Flat bicycle pedal with 24 pins, threaded spindle and hex flats, built by Claude in NX" width="820">
+
+<table>
+<tr>
+<td><img src="docs/images/showcase-pedal-exploded.png" alt="Exploded view of the pedal: spindle, bushing, body, washer, nut and dust cap along the axis" width="400"></td>
+<td><img src="docs/images/showcase-pedal-bottom.png" alt="Pedal from below: concave platform, pins and the red dust cap" width="400"></td>
+</tr>
+<tr>
+<td align="center">Exploded view: spindle, bushing, body, washer, M8 nut, dust cap</td>
+<td align="center">From below: concave platform, pins on both sides, dust cap with a hex socket</td>
+</tr>
+</table>
+
+What came out, as an ordinary parametric NX part:
+
+* **Body**: 100 × 100 × 18 mm platform, 1.2 mm concave on both sides, four lightening windows,
+  spindle tube blended into the platform, every sharp edge broken with R1 (133 edges, picked by the
+  angle between faces)
+* **24 pins**, 12 per side, each with a chamfer and a hex socket
+* **Spindle** with a modelled 9/16"-20 thread, 15 mm wrench flats, an 8 mm hex socket and an M8×1 thread for the lock nut
+* **Bushing, washer, M8 nut** with a modelled internal thread and 30° chamfers, **dust cap**
+* Main sizes are NX expressions (`PW`, `PL`, `PT`, `win_w`…); no two parts overlap (checked, not eyeballed)
+
+Two follow-up messages finished it:
+
+> *"Make an exploded view so a screenshot shows every part."*
+
+Claude saved a copy of the part, moved the parts apart along the spindle axis and drew a centre line.
+The assembled model stayed as it was.
+
+> *"Why is there no thread on the other end, where the nut is? And none in the nut?"*
+
+Claude said it had left them plain, cut M8×1 threads on the spindle and in the nut, then found that the
+thread run-outs overlapped by about 2 mm³ and lengthened the threads until the parts only touched.
+
 ## What you can ask for
 
 > *"Make a flange: Ø100 mm, 12 mm thick, a hub Ø50 × 40 mm with a Ø30 bore, six Ø10 bolt holes on a
