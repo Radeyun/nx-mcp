@@ -103,6 +103,16 @@ namespace NxMcpOps
         /// <summary>Creates a sketch on the frame and draws the shapes in it as 3D curves.</summary>
         public static Sketch MakeSketch(Ctx c, PlaneFrame f, IList shapes, string name, out int curveCount)
         {
+            Dictionary<string, object> report;
+            List<Curve> profile;
+            return MakeSketch(c, f, shapes, name, null, out curveCount, out report, out profile);
+        }
+
+        /// <summary>Creates a sketch, draws the shapes, projects reference edges and fully constrains and
+        /// dimensions it (unless opts.constrain is false). opts: constrain, references, dimensions (mode).</summary>
+        public static Sketch MakeSketch(Ctx c, PlaneFrame f, IList shapes, string name, Dictionary<string, object> opts,
+                                        out int curveCount, out Dictionary<string, object> report, out List<Curve> profileCurves)
+        {
             Part part = H.Work();
             if (shapes == null || shapes.Count == 0) throw new OpError("BAD_PARAMS", "shapes is required (at least one shape).");
             NXOpen.Plane plane = part.Planes.CreatePlane(f.O, f.Z, UO);
@@ -128,32 +138,74 @@ namespace NxMcpOps
                 b.Destroy();
             }
             var sketch = (Sketch)committed;
+            if (!string.IsNullOrEmpty(name))
+            {
+                try { sketch.SetName(name); } catch (Exception) { }
+                try { sketch.Feature.SetName(name); } catch (Exception) { }
+            }
             sketch.Activate(Sketch.ViewReorient.False);
-            var curves = new List<Curve>();
+            report = null;
+            profileCurves = new List<Curve>();
             try
             {
-                usedExpressions = false;
-                foreach (object shape in shapes) curves.AddRange(ShapeCurves(part, f, shape));
-                if (usedExpressions)
-                    c.Warn("Expressions in sketch coordinates were evaluated once; the sketch does not follow later changes. " +
-                           "Use expressions in feature parameters (distance, size, radius, count...) for associative dimensions.");
-                foreach (Curve cv in curves) sketch.AddGeometry(cv, Sketch.InferConstraintsOption.InferNoConstraints);
+                exprCount = 0;
+                var recs = new List<ShapeRec>();
+                int i = 0;
+                foreach (object shape in shapes) recs.Add(BuildShape(part, f, shape, i++));
+                var refCurves = new List<Curve>();
+                foreach (ShapeRec rec in recs)
+                {
+                    foreach (Curve cv in rec.Curves) { sketch.AddGeometry(cv, Sketch.InferConstraintsOption.InferNoConstraints); profileCurves.Add(cv); }
+                    if (rec.RefCircle != null) { sketch.AddGeometry(rec.RefCircle, Sketch.InferConstraintsOption.InferNoConstraints); refCurves.Add(rec.RefCircle); }
+                }
+                if (refCurves.Count > 0) ToReference(part, refCurves);
+                bool constrain = opts == null || P.Bool(opts, "constrain", true);
+                if (constrain)
+                {
+                    var sv = new SketchSolver { C = c, Part = part, K = sketch, F = f };
+                    string mode = opts != null ? P.Str(opts, "dimensions") : null;
+                    if (!string.IsNullOrEmpty(mode)) sv.Mode = mode.ToLowerInvariant();
+                    sv.FindDatums();
+                    try { sv.Project(ReferenceEdges(c, f, opts != null ? P.Get(opts, "references") : null)); }
+                    catch (OpError) { throw; }
+                    catch (Exception e) { sv.Notes.Add("edge projection failed: " + e.Message); }
+                    sv.SetSize(recs);
+                    foreach (ShapeRec rec in recs) sv.Constrain(rec);
+                    sketch.Update();
+                    report = sv.Finish();
+                    int bound = sv.Dims.Count(d => d.Formula != null);
+                    if (exprCount > bound)
+                        c.Warn("Some shape values were expressions that could not be tied to a dimension (e.g. polyline points); " +
+                               "they were evaluated once. Edit the sketch dimensions listed in 'sketch.dimensions' instead.");
+                    if (P.Get(report, "dof_left") is int && (int)report["dof_left"] > 0)
+                        c.Warn("The sketch is not fully constrained (" + report["dof_left"] + " degrees of freedom left).");
+                }
                 sketch.Update();
             }
             finally
             {
                 sketch.Deactivate(Sketch.ViewReorient.False, Sketch.UpdateLevel.Model);
             }
-            if (!string.IsNullOrEmpty(name))
-            {
-                try { sketch.SetName(name); } catch (Exception) { }
-                try { sketch.Feature.SetName(name); } catch (Exception) { }
-            }
-            curveCount = curves.Count;
+            curveCount = profileCurves.Count;
             return sketch;
         }
 
-        static bool usedExpressions;
+        static void ToReference(Part part, List<Curve> curves)
+        {
+            ConvertToFromReferenceBuilder cb = part.Sketches.CreateConvertToFromReferenceBuilder();
+            try
+            {
+                foreach (Curve cv in curves) cb.InputObjects.Add(cv);
+                cb.OutputState = ConvertToFromReferenceBuilder.OutputType.Reference;
+                cb.Commit();
+            }
+            finally
+            {
+                cb.Destroy();
+            }
+        }
+
+        static int exprCount;
 
         /// <summary>A shape number: a number or an expression formula evaluated now (not associative).</summary>
         static double EV(object v, string what)
@@ -163,7 +215,7 @@ namespace NxMcpOps
                 double d;
                 string t = ((string)v).Trim();
                 if (double.TryParse(t, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out d)) return d;
-                usedExpressions = true;
+                exprCount++;
                 Part part = H.Work();
                 Expression e = part.Expressions.CreateSystemExpression(t);
                 try { return e.Value; }
@@ -190,127 +242,6 @@ namespace NxMcpOps
             return P.Has(s, key) ? EV(s[key], key) : def;
         }
 
-        static List<Curve> ShapeCurves(Part part, PlaneFrame f, object shapeObj)
-        {
-            var s = shapeObj as Dictionary<string, object>;
-            if (s == null) throw new OpError("BAD_PARAMS", "Each shape must be an object with a \"type\".");
-            string type = (P.Str(s, "type") ?? "").ToLowerInvariant();
-            var curves = new List<Curve>();
-            Func<double, double, Point3d> at = (u, v) => f.At(u, v);
-            switch (type)
-            {
-                case "line":
-                {
-                    double[] a = UV(s["start"], "line.start"), b = UV(s["end"], "line.end");
-                    curves.Add(part.Curves.CreateLine(at(a[0], a[1]), at(b[0], b[1])));
-                    break;
-                }
-                case "polyline":
-                case "polygon_points":
-                {
-                    IList pts = P.List(s, "points");
-                    if (pts == null || pts.Count < 2) throw new OpError("BAD_PARAMS", "polyline needs at least 2 points.");
-                    var uv = pts.Cast<object>().Select(x => UV(x, "polyline point")).ToList();
-                    bool closed = P.Bool(s, "closed", true);
-                    if (closed && Math.Abs(uv[0][0] - uv[uv.Count - 1][0]) < 1e-9 && Math.Abs(uv[0][1] - uv[uv.Count - 1][1]) < 1e-9)
-                        uv.RemoveAt(uv.Count - 1);
-                    int n = closed ? uv.Count : uv.Count - 1;
-                    for (int i = 0; i < n; i++)
-                    {
-                        double[] a = uv[i], b = uv[(i + 1) % uv.Count];
-                        if (Math.Abs(a[0] - b[0]) < 1e-12 && Math.Abs(a[1] - b[1]) < 1e-12) continue;
-                        curves.Add(part.Curves.CreateLine(at(a[0], a[1]), at(b[0], b[1])));
-                    }
-                    break;
-                }
-                case "rect":
-                case "rectangle":
-                {
-                    double x0, y0, x1, y1;
-                    if (P.Has(s, "corner1"))
-                    {
-                        double[] a = UV(s["corner1"], "corner1"), b = UV(s["corner2"], "corner2");
-                        x0 = Math.Min(a[0], b[0]); x1 = Math.Max(a[0], b[0]); y0 = Math.Min(a[1], b[1]); y1 = Math.Max(a[1], b[1]);
-                    }
-                    else
-                    {
-                        double[] cc = P.Has(s, "center") ? UV(s["center"], "center") : new double[] { 0, 0 };
-                        double w = RN(s, "width"), h = RN(s, "height");
-                        x0 = cc[0] - w / 2; x1 = cc[0] + w / 2; y0 = cc[1] - h / 2; y1 = cc[1] + h / 2;
-                    }
-                    double ang = ON(s, "angle", 0) * Math.PI / 180;
-                    double cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-                    var corners = new[] { new[] { x0, y0 }, new[] { x1, y0 }, new[] { x1, y1 }, new[] { x0, y1 } }
-                        .Select(q => new[]
-                        {
-                            cx + (q[0] - cx) * Math.Cos(ang) - (q[1] - cy) * Math.Sin(ang),
-                            cy + (q[0] - cx) * Math.Sin(ang) + (q[1] - cy) * Math.Cos(ang),
-                        }).ToArray();
-                    for (int i = 0; i < 4; i++)
-                        curves.Add(part.Curves.CreateLine(at(corners[i][0], corners[i][1]), at(corners[(i + 1) % 4][0], corners[(i + 1) % 4][1])));
-                    break;
-                }
-                case "circle":
-                {
-                    double[] cc = P.Has(s, "center") ? UV(s["center"], "center") : new double[] { 0, 0 };
-                    double r = P.Has(s, "radius") ? RN(s, "radius") : RN(s, "diameter") / 2;
-                    curves.Add(part.Curves.CreateArc(at(cc[0], cc[1]), f.X, f.Y, r, 0, 2 * Math.PI));
-                    break;
-                }
-                case "arc":
-                {
-                    if (P.Has(s, "mid") || P.Has(s, "through"))
-                    {
-                        double[] a = UV(s["start"], "arc.start"), m = UV(P.Get(s, "mid") ?? s["through"], "arc.mid"), b = UV(s["end"], "arc.end");
-                        bool flipped;
-                        curves.Add(part.Curves.CreateArc(at(a[0], a[1]), at(m[0], m[1]), at(b[0], b[1]), false, out flipped));
-                    }
-                    else
-                    {
-                        double[] cc = UV(s["center"], "arc.center");
-                        double r = RN(s, "radius");
-                        double a0 = ON(s, "start_angle", 0) * Math.PI / 180, a1 = RN(s, "end_angle") * Math.PI / 180;
-                        if (a1 < a0) a1 += 2 * Math.PI;
-                        curves.Add(part.Curves.CreateArc(at(cc[0], cc[1]), f.X, f.Y, r, a0, a1));
-                    }
-                    break;
-                }
-                case "polygon":
-                {
-                    double[] cc = P.Has(s, "center") ? UV(s["center"], "center") : new double[] { 0, 0 };
-                    int n = P.Int(s, "sides", 6);
-                    if (n < 3) throw new OpError("BAD_PARAMS", "polygon needs sides >= 3.");
-                    double r = P.Has(s, "across_flats") ? RN(s, "across_flats") / 2 / Math.Cos(Math.PI / n)
-                             : P.Has(s, "radius") ? RN(s, "radius") : RN(s, "diameter") / 2;
-                    double a0 = ON(s, "angle", 0) * Math.PI / 180;
-                    for (int i = 0; i < n; i++)
-                    {
-                        double t0 = a0 + 2 * Math.PI * i / n, t1 = a0 + 2 * Math.PI * (i + 1) / n;
-                        curves.Add(part.Curves.CreateLine(at(cc[0] + r * Math.Cos(t0), cc[1] + r * Math.Sin(t0)),
-                                                          at(cc[0] + r * Math.Cos(t1), cc[1] + r * Math.Sin(t1))));
-                    }
-                    break;
-                }
-                case "slot":
-                {
-                    double[] a = UV(s["start"], "slot.start"), b = UV(s["end"], "slot.end");
-                    double r = RN(s, "width") / 2;
-                    double dx = b[0] - a[0], dy = b[1] - a[1], len = Math.Sqrt(dx * dx + dy * dy);
-                    if (len < 1e-9) throw new OpError("BAD_PARAMS", "slot start and end coincide; use a circle.");
-                    double nx = -dy / len * r, ny = dx / len * r;
-                    double th = Math.Atan2(dy, dx);
-                    curves.Add(part.Curves.CreateLine(at(a[0] + nx, a[1] + ny), at(b[0] + nx, b[1] + ny)));
-                    curves.Add(part.Curves.CreateLine(at(b[0] - nx, b[1] - ny), at(a[0] - nx, a[1] - ny)));
-                    curves.Add(part.Curves.CreateArc(at(b[0], b[1]), f.X, f.Y, r, th - Math.PI / 2, th + Math.PI / 2));
-                    curves.Add(part.Curves.CreateArc(at(a[0], a[1]), f.X, f.Y, r, th + Math.PI / 2, th + 3 * Math.PI / 2));
-                    break;
-                }
-                default:
-                    throw new OpError("BAD_PARAMS", "Unknown shape type '" + type + "'. Use line, polyline, rect, circle, arc, polygon, slot.");
-            }
-            return curves;
-        }
-
         static PlaneFrame FrameOfSketch(Sketch k)
         {
             Matrix3x3 m = k.Orientation.Element;
@@ -329,10 +260,13 @@ namespace NxMcpOps
         {
             PlaneFrame f = H.Plane(c, P.Get(p, "plane"));
             int n;
-            Sketch k = MakeSketch(c, f, P.List(p, "shapes"), P.Str(p, "name"), out n);
+            Dictionary<string, object> report;
+            List<Curve> prof;
+            Sketch k = MakeSketch(c, f, P.List(p, "shapes"), P.Str(p, "name"), p, out n, out report, out prof);
             var r = SketchRef(k);
             r["curves"] = n;
             r["frame"] = f.ToDict();
+            if (report != null) r["constraints"] = report;
             return r;
         }
 
@@ -343,9 +277,17 @@ namespace NxMcpOps
             return r;
         }
 
-        /// <summary>Profile = an existing sketch ("sketch") or new shapes on a plane ("plane" + "shapes").</summary>
-        static Sketch Profile(Ctx c, Dictionary<string, object> p, string featureName, out PlaneFrame frame, out bool created)
+        static Dictionary<string, object> lastSketchReport;
+        static List<Curve> lastProfileCurves;
+
+        /// <summary>Profile = an existing sketch ("sketch") or new shapes on a plane ("plane" + "shapes").
+        /// axisPoint/axisDir: the revolve axis; a profile drawn about the sketch's own v axis gets radial
+        /// (radius from the axis) dimensions.</summary>
+        static Sketch Profile(Ctx c, Dictionary<string, object> p, string featureName, out PlaneFrame frame, out bool created,
+                              Point3d? axisPoint = null, Vector3d? axisDir = null)
         {
+            lastSketchReport = null;
+            lastProfileCurves = null;
             if (P.Has(p, "sketch"))
             {
                 Sketch k = H.Sketch(c, p["sketch"]);
@@ -354,18 +296,42 @@ namespace NxMcpOps
                 return k;
             }
             frame = H.Plane(c, P.Get(p, "plane"));
+            var opts = new Dictionary<string, object>(p);
+            if (axisDir.HasValue && !P.Has(p, "dimensions"))
+            {
+                Vector3d ad = H.Unit(axisDir.Value);
+                Point3d ap = axisPoint.HasValue ? axisPoint.Value : new Point3d(0, 0, 0);
+                double du = (ap.X - frame.O.X) * frame.X.X + (ap.Y - frame.O.Y) * frame.X.Y + (ap.Z - frame.O.Z) * frame.X.Z;
+                double dw = (ap.X - frame.O.X) * frame.Z.X + (ap.Y - frame.O.Y) * frame.Z.Y + (ap.Z - frame.O.Z) * frame.Z.Z;
+                if (Math.Abs(Math.Abs(H.Dot(ad, frame.Y)) - 1) < 1e-9 && Math.Abs(du) < 1e-6 && Math.Abs(dw) < 1e-6) opts["dimensions"] = "radial";
+            }
             int n;
             created = true;
-            return MakeSketch(c, frame, P.List(p, "shapes"), string.IsNullOrEmpty(featureName) ? null : featureName + "_sketch", out n);
+            Dictionary<string, object> report;
+            List<Curve> prof;
+            Sketch made = MakeSketch(c, frame, P.List(p, "shapes"), string.IsNullOrEmpty(featureName) ? null : featureName + "_sketch", opts, out n, out report, out prof);
+            lastSketchReport = report;
+            lastProfileCurves = prof;
+            return made;
         }
 
+        /// <summary>Section of a sketch. For a sketch made by this call only its profile curves, so
+        /// projected edges and construction circles are never part of the profile.</summary>
         static Section SectionOf(Part part, Sketch k)
         {
             Section sec = part.Sections.CreateSection(0.0095, 0.01, 0.5);
             sec.AllowSelfIntersection(true);
-            SelectionIntentRuleOptions opts = part.ScRuleFactory.CreateRuleOptions();
-            SelectionIntentRule rule = part.ScRuleFactory.CreateRuleCurveFeature(new Feature[] { k.Feature }, null, opts);
-            opts.Dispose();
+            SelectionIntentRule rule;
+            if (lastProfileCurves != null && lastProfileCurves.Count > 0)
+            {
+                rule = part.ScRuleFactory.CreateRuleCurveDumb(lastProfileCurves.ToArray());
+            }
+            else
+            {
+                SelectionIntentRuleOptions opts = part.ScRuleFactory.CreateRuleOptions();
+                rule = part.ScRuleFactory.CreateRuleCurveFeature(new Feature[] { k.Feature }, null, opts);
+                opts.Dispose();
+            }
             sec.AddToSection(new SelectionIntentRule[] { rule }, null, null, null, new Point3d(0, 0, 0), Section.Mode.Create, false);
             return sec;
         }
@@ -460,6 +426,7 @@ namespace NxMcpOps
             }
             var r = H.Result(c, f, name);
             r["profile"] = SketchRef(k);
+            if (lastSketchReport != null) ((Dictionary<string, object>)r["profile"])["constraints"] = lastSketchReport;
             r["direction"] = H.Arr(dir);
             return r;
         }
@@ -487,11 +454,11 @@ namespace NxMcpOps
             string name = P.Str(p, "name");
             PlaneFrame fr;
             bool created;
-            Sketch k = Profile(c, p, name, out fr, out created);
-            Section sec = SectionOf(part, k);
             Point3d ao;
             Vector3d av;
             AxisSpec(p, out ao, out av);
+            Sketch k = Profile(c, p, name, out fr, out created, ao, av);
+            Section sec = SectionOf(part, k);
             RevolveBuilder b = part.Features.CreateRevolveBuilder(null);
             Feature f;
             try
@@ -510,6 +477,7 @@ namespace NxMcpOps
             }
             var r = H.Result(c, f, name);
             r["profile"] = SketchRef(k);
+            if (lastSketchReport != null) ((Dictionary<string, object>)r["profile"])["constraints"] = lastSketchReport;
             return r;
         }
 

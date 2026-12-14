@@ -31,13 +31,19 @@ Workflow: nx_status -> nx_new_part / nx_open_part -> build -> check -> nx_save_p
   {"face": face-spec}. Turned parts: half-profile on "XZ" (u = radius, v = height), revolve about "Z".
 * Every modelling tool returns all solids with bbox and volume: check them against what you
   expect. Use nx_screenshot every few features, nx_describe_body to find edges/faces.
+* Sketches come out fully constrained like an engineer draws them: coincident/H/V/tangent/
+  equal constraints, sizes per shape, positions from the NEAREST reference (sketch origin,
+  projected edges of the sketch face, earlier shapes). Results list every dimension (name,
+  value, what): change them with nx_expressions. Give shape values as expression formulas
+  ("L", "W/2") to tie them to parameters. dof_left > 0 is reported as a warning.
 * Edges/faces are chosen with geometric specs (see nx_blend), not fragile indices.
+* Moldability / draft: nx_mold_check (seconds; also shows NX's Draft Analysis colours). Never
+  write point-sampling snippets for this.
 * A failed call is rolled back automatically. A wrong result: nx_undo(steps).
   NX clears its undo history on save/open/close: after nx_save_part fix forward instead
   (nx_features delete/suppress, nx_expressions).
 * A boolean whose tool misses the target leaves a separate body and returns a warning: read
-  "warnings" in every result.
-  execution_state "unknown" means inspect (nx_model_info) before retrying.
+  "warnings" in every result. execution_state "unknown" means inspect (nx_model_info) before retrying.
 * Anything not covered: nx_execute (C# NXOpen snippet; check names with nx_api_docs).
 * Never overwrite, close or save over the user's files unless asked.
 """
@@ -162,10 +168,20 @@ SHAPES_DOC = (
     '{"type":"arc","center":[u,v],"radius":r,"start_angle":deg,"end_angle":deg} or {"type":"arc","start":..,"mid":..,"end":..}; '
     '{"type":"polygon","center":[u,v],"sides":6,"across_flats":s|"radius":r,"angle":deg}; '
     '{"type":"slot","start":[u,v],"end":[u,v],"width":w}. '
-    "Closed loops inside loops become holes. Shape numbers may be expression formulas (\"L/2\"), "
-    "but they are evaluated once: the sketch does not follow later expression changes. Put "
-    "parameters that must stay live into feature fields (distance, radius, count, offset...)."
+    "Closed loops inside loops become holes. Optional \"name\" per shape labels its dimensions. "
+    "The sketch is constrained and dimensioned automatically. Formulas (\"L\", \"L/2\") in rect "
+    "width/height/center, circle diameter/radius/center, arc radius/center, polygon across_flats/"
+    "diameter/center and slot width/start are bound to the driving dimensions and stay live; "
+    "polyline points are evaluated once (edit the reported dimensions instead)."
 )
+REFS_DOC = (
+    'Model edges projected into the sketch as references for constraints/dimensions: "face" '
+    '(edges of the sketch face; the default when plane is a face), "none" (default otherwise) '
+    'or an edge spec like {"parallel":"X"}.'
+)
+CONSTRAIN_DOC = "Constrain and dimension the sketch (default true). false = loose curves."
+DIMS_DOC = ('Dimension style: "auto" (default) or "radial" (turned profile: every diameter step as a radius '
+            'from the axis; chosen automatically when revolving about the sketch\'s v axis).')
 PLANE_DOC = (
     'Sketch plane: "XY" | "XZ" | "YZ" | {"plane":"XY","offset":z} | '
     '{"origin":[x,y,z],"normal":[..],"u_axis":[..]} | {"face":{"normal":"+Z","which":"max"},"body":..}.'
@@ -179,10 +195,15 @@ async def nx_sketch(
     shapes: Annotated[list[dict[str, Any]], Field(description=SHAPES_DOC)],
     plane: Annotated[str | dict[str, Any], Field(description=PLANE_DOC)] = "XY",
     name: str | None = None,
+    references: Annotated[str | dict[str, Any] | list[Any] | None, Field(description=REFS_DOC)] = None,
+    constrain: Annotated[bool, Field(description=CONSTRAIN_DOC)] = True,
+    dimensions: Annotated[str | None, Field(description=DIMS_DOC)] = None,
 ) -> Any:
-    """Create a sketch with the given shapes. Usually you don't need this: nx_extrude and
-    nx_revolve accept plane+shapes directly. Use it to reuse one profile for several features."""
-    return await _call("sketch", {"plane": plane, "shapes": shapes, "name": name})
+    """Create a fully constrained, dimensioned sketch with the given shapes. Usually you don't
+    need this: nx_extrude and nx_revolve accept plane+shapes directly. Use it to reuse one
+    profile for several features. Returns constraints.status, dof_left and every dimension."""
+    return await _call("sketch", {"plane": plane, "shapes": shapes, "name": name, "references": references,
+                                  "constrain": constrain, "dimensions": dimensions})
 
 
 @mcp.tool(annotations=_rw("Extrude"), structured_output=False)
@@ -201,9 +222,11 @@ async def nx_extrude(
     boolean: Annotated[Literal["none", "unite", "subtract", "intersect"], Field(description=BOOL_DOC)] = "none",
     target: Annotated[str | list[str] | None, Field(description=TARGET_DOC)] = None,
     name: Annotated[str | None, Field(description="Feature name (also names its sketch '<name>_sketch').")] = None,
+    references: Annotated[str | dict[str, Any] | list[Any] | None, Field(description=REFS_DOC)] = None,
+    constrain: Annotated[bool, Field(description=CONSTRAIN_DOC)] = True,
 ) -> Any:
     """Extrude a profile (new sketch from plane+shapes, or an existing sketch). Returns the
-    feature and every solid's bbox/volume."""
+    feature, the sketch's dimensions (profile.constraints) and every solid's bbox/volume."""
     return await _call("extrude", locals())
 
 
@@ -218,8 +241,12 @@ async def nx_revolve(
     boolean: Annotated[Literal["none", "unite", "subtract", "intersect"], Field(description=BOOL_DOC)] = "none",
     target: Annotated[str | list[str] | None, Field(description=TARGET_DOC)] = None,
     name: str | None = None,
+    references: Annotated[str | dict[str, Any] | list[Any] | None, Field(description=REFS_DOC)] = None,
+    constrain: Annotated[bool, Field(description=CONSTRAIN_DOC)] = True,
+    dimensions: Annotated[str | None, Field(description=DIMS_DOC)] = None,
 ) -> Any:
-    """Revolve a profile about an axis (shafts, caps, bottles, grooves with boolean subtract)."""
+    """Revolve a profile about an axis (shafts, caps, bottles, grooves with boolean subtract).
+    A half-section about the sketch's v axis is dimensioned as radii from the axis."""
     return await _call("revolve", locals())
 
 
@@ -379,6 +406,26 @@ async def nx_measure(
 ) -> Any:
     """Volume, surface area, centroid, bounding box and optional mass."""
     return await _call("measure", locals())
+
+
+@mcp.tool(annotations=_rw("Mold check"), structured_output=False)
+async def nx_mold_check(
+    pull: Annotated[str | list[float], Field(description='Mold opening (pull) direction: "+Z", "-Y" or [x,y,z]. The cavity moves this way.')] = "+Z",
+    min_draft: Annotated[float, Field(description="Minimum draft angle in degrees (typ. 0.5-1 textured 3+).")] = 1.0,
+    body: Annotated[str | None, Field(description="Body (name, feature, '#tag'); default the only solid.")] = None,
+    undercuts: Annotated[bool, Field(description="Check undercuts (ray from each face along its demold direction).")] = True,
+    thickness: Annotated[bool, Field(description="Measure wall thickness.")] = True,
+    min_wall: Annotated[float | None, Field(description="Flag walls thinner than this.")] = None,
+    max_wall: Annotated[float | None, Field(description="Flag walls thicker than this (sink marks).")] = None,
+    show: Annotated[bool, Field(description="Show NX's Draft Analysis colours in the view (object MCP_DRAFT).")] = True,
+    limit: Annotated[int, Field(description="Max problem faces listed.")] = 25,
+) -> Any:
+    """Injection-moulding check of a solid in well under a second: draft angle of every face
+    against the pull direction (cavity/core side), faces too steep (< min_draft), faces that
+    cross the parting (both sides), undercuts that need side actions/lifters, and wall
+    thickness (min/nominal/max, thin and thick spots). Each problem names the face with its
+    position and kind. Use this for any draft/moldability question."""
+    return await _call("mold_check", locals())
 
 
 @mcp.tool(annotations=_ro("Screenshot"), structured_output=False)

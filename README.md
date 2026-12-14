@@ -34,10 +34,11 @@ fixes its own mistakes with undo.
 | | |
 |---|---|
 | **Parts** | create, open, save, close; export to STEP, Parasolid (.x_t) and STL |
-| **Sketches** | lines, polylines, rectangles, circles, arcs, polygons, slots, on any plane or on a face of the part |
+| **Sketches** | lines, polylines, rectangles, circles, arcs, polygons, slots, on any plane or on a face of the part. Sketches come out **fully constrained**, the way an engineer draws them: horizontal/vertical, tangent, equal and on-axis constraints, sizes on each shape and positions dimensioned from the nearest reference (the origin, an edge of the face projected into the sketch, or a neighbouring shape) |
 | **Features** | extrude (with draft), revolve, block / cylinder / sphere, **booleans** (unite, subtract, intersect), fillets, chamfers, shell, circular and linear patterns, mirror |
 | **Parameters** | NX expressions: change `L = 80` and the model updates |
 | **Checking** | volume, area, mass, centre of gravity, bounding box, list of edges and faces, screenshots from any side |
+| **Moldability** | injection-moulding check in under a second: draft of every face against the pull direction, undercuts, faces crossing the parting line, thin and thick walls; NX's Draft Analysis colours are shown on the model |
 | **Display** | colours, transparency, hide and show |
 | **Editing** | undo, delete, suppress and rename features |
 | **Anything else** | Claude can run its own NX Open C# code inside NX and look up the NX API docs installed with NX |

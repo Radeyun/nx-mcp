@@ -20,6 +20,7 @@ namespace NxMcpOps
         public Point3d O;
         public Vector3d X, Y, Z;
         public string Name;
+        public Face Face;            // set when the plane comes from a planar face
 
         public Point3d At(double u, double v) { return At(u, v, 0); }
 
@@ -226,6 +227,7 @@ namespace NxMcpOps
                 f.Y = Cross(f.Z, f.X);
                 f.O = P.Has(d, "origin") ? Point(P.Get(d, "origin"), "origin") : ProjectToPlane(Pt(0, 0, 0), fi.Point, f.Z);
                 f.Name = "face";
+                f.Face = fi.Face;
                 return f;
             }
             {
@@ -494,7 +496,24 @@ namespace NxMcpOps
                 case 25: fi.Kind = "blend"; break;
                 default: fi.Kind = "other(" + type + ")"; break;
             }
-            if (fi.Kind == "planar" && normDir < 0) fi.Dir = Neg(fi.Dir);
+            if (fi.Kind == "planar")
+            {
+                // AskFaceData already gives the face's outward normal for planes (normDir is the sense
+                // relative to the underlying surface, not a correction). Verify by containment.
+                try
+                {
+                    Body b = f.GetBody();
+                    double s = Math.Max(1e-4, Math.Abs(box[3] - box[0]) + Math.Abs(box[4] - box[1]) + Math.Abs(box[5] - box[2])) * 1e-4;
+                    double[] uvmm = new double[4];
+                    UF.Modl.AskFaceUvMinmax(f.Tag, uvmm);
+                    double[] mid = new double[3], u1 = new double[3], v1 = new double[3], u2 = new double[3], v2 = new double[3], n = new double[3], rr = new double[2];
+                    UF.Modl.AskFaceProps(f.Tag, new[] { (uvmm[0] + uvmm[1]) / 2, (uvmm[2] + uvmm[3]) / 2 }, mid, u1, v1, u2, v2, n, rr);
+                    int cont;
+                    UF.Modl.AskPointContainment(new[] { mid[0] + dir[0] * s, mid[1] + dir[1] * s, mid[2] + dir[2] * s }, b.Tag, out cont);
+                    if (cont == 1) fi.Dir = Neg(fi.Dir);      // 1 = inside: the vector points into the material
+                }
+                catch (Exception) { }
+            }
             return fi;
         }
 
